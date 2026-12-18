@@ -1,5 +1,7 @@
 # Suyori Jellyfin Compatibility Bridge
 
+> **Status:** Pre-alpha compatibility shim — paused pending Milestone 1. Tested only against mocked backends; not yet compatible with real Jellyfin clients (missing auth, images, seasons/episodes, subtitle delivery, UUID profile defaults, upstream header handling on 307 redirects, and TLS to `core`). See [issue #1](https://github.com/suyori-project/bridge-jellyfin/issues/1) and the [Suyori Roadmap](https://github.com/orgs/suyori-project/projects/1).
+
 Optional stateless Jellyfin-compatible HTTP bridge for [Suyori](https://github.com/suyori-project), licensed under `AGPL-3.0-or-later`.
 
 `suyori-bridge-jellyfin` allows existing Jellyfin-compatible players (such as Infuse or Kodi) to browse Suyori's `Anime`, `Shows`, and `Movies` libraries, inspect playback sources, stream directly from resolved URLs, and report playback progress without adding legacy protocol handling to `suyori-core`.
