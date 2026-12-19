@@ -136,6 +136,23 @@ impl MockCoreApi {
     }
 }
 
+// Keep unused methods explicit when extending the public API exercised by this fixture.
+macro_rules! unsupported_rpc {
+    ($method:ident, $request:ident, $response:ident) => {
+        async fn $method<'a>(
+            &'a self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, suyori_contracts::suyori::api::v1::$request>,
+        ) -> ServiceResult<
+            impl Encodable<suyori_contracts::suyori::api::v1::$response> + Send + use<'a>,
+        > {
+            Err::<Response<suyori_contracts::suyori::api::v1::$response>, _>(
+                ConnectError::unimplemented(stringify!($method)),
+            )
+        }
+    };
+}
+
 impl MediaService for MockCoreApi {
     async fn get_media<'a>(
         &'a self,
@@ -191,6 +208,22 @@ impl MediaService for MockCoreApi {
 }
 
 impl LibraryService for MockCoreApi {
+    unsupported_rpc!(
+        delete_library_entry,
+        DeleteLibraryEntryRequest,
+        DeleteLibraryEntryResponse
+    );
+    unsupported_rpc!(
+        list_sync_conflicts,
+        ListSyncConflictsRequest,
+        ListSyncConflictsResponse
+    );
+    unsupported_rpc!(
+        trigger_library_sync,
+        TriggerLibrarySyncRequest,
+        TriggerLibrarySyncResponse
+    );
+
     async fn get_library_entry<'a>(
         &'a self,
         _ctx: RequestContext,
@@ -281,6 +314,13 @@ impl ViewService for MockCoreApi {
 }
 
 impl PlaybackService for MockCoreApi {
+    unsupported_rpc!(fetch_subtitle, FetchSubtitleRequest, FetchSubtitleResponse);
+    unsupported_rpc!(
+        stop_playback_session,
+        StopPlaybackSessionRequest,
+        StopPlaybackSessionResponse
+    );
+
     async fn resolve_playback<'a>(
         &'a self,
         _ctx: RequestContext,
