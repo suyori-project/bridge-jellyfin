@@ -3,12 +3,26 @@ use suyori_contracts::suyori::common::v1::DeliveryMode;
 use suyori_contracts::suyori::plugin::v1::{MediaStreamDescriptor, SubtitleTrack};
 
 impl PlaybackService for Fixture {
+    unsupported!(
+        list_playback_options,
+        ListPlaybackOptionsRequest,
+        ListPlaybackOptionsResponse
+    );
+    unsupported!(
+        report_playback_failure,
+        ReportPlaybackFailureRequest,
+        ReportPlaybackFailureResponse
+    );
+
     async fn resolve_playback<'a>(
         &'a self,
         ctx: RequestContext,
         request: ServiceRequest<'_, ResolvePlaybackRequest>,
     ) -> ServiceResult<impl Encodable<ResolvePlaybackResponse> + Send + use<'a>> {
         let req = request.to_owned_message();
+        assert!(!req.acquire_uncached && req.acquisition_session_id.is_none());
+        assert!(req.exclude_option_ids.is_empty());
+
         self.check(&ctx, &req.profile_id)?;
         assert!(req.client.supports_direct_redirect && !req.client.supports_custom_headers);
         let mut trace = self.trace.lock().unwrap();
