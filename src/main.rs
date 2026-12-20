@@ -13,10 +13,10 @@ const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8081";
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        // Transport trace logging may include player URLs and credentials.
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "off,suyori_bridge_jellyfin=info",
+        ))
         .json()
         .init();
 
@@ -34,21 +34,16 @@ async fn run() -> Result<(), String> {
         std::env::var("SUYORI_LISTEN_ADDR").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_owned());
     let addr: SocketAddr = raw_addr
         .parse()
-        .map_err(|err| format!("invalid SUYORI_LISTEN_ADDR `{raw_addr}`: {err}"))?;
+        .map_err(|_| "invalid SUYORI_LISTEN_ADDR".to_owned())?;
 
     let config = JellyfinBridgeConfig::from_env().map_err(|err| err.to_string())?;
-    tracing::info!(
-        listen_addr = %addr,
-        core_api_url = %config.core_api_url,
-        server_id = %config.server_id,
-        "suyori-bridge-jellyfin listening"
-    );
 
     let router = build_router(config).map_err(|err| err.to_string())?;
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|err| format!("failed to bind {addr}: {err}"))?;
 
+    tracing::info!(listen_addr=%addr,"Jellyfin bridge listening");
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await

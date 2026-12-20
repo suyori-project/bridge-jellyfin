@@ -1,171 +1,145 @@
-//! Typed ConnectRPC Public API client wrapper (`suyori.api.v1.*`).
-//!
-//! Enforces ADR-0009: this bridge communicates exclusively with `suyori-core` over
-//! its Public ConnectRPC API and never accesses PostgreSQL directly.
+//! Typed public ConnectRPC calls. Only authenticated clones carry a bearer.
 
-use std::time::Duration;
+use std::sync::Arc;
 
-use http::header::{AUTHORIZATION, HeaderValue};
-use http::{HeaderMap, Uri};
-use suyori_contracts::connectrpc::client::{
-    ClientConfig, ClientTransport, HttpClient, ServiceTransport,
+use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+use suyori_contracts::connectrpc::{
+    Protocol,
+    client::{ClientConfig, HttpClient},
 };
-use suyori_contracts::connectrpc::{ConnectError, ConnectRpcService, Protocol, Router};
-use suyori_contracts::suyori::api::v1::{
-    GetLayoutRequest, GetLayoutResponse, GetMediaRequest, GetMediaResponse, LibraryServiceClient,
-    ListLibraryEntriesRequest, ListLibraryEntriesResponse, MediaServiceClient,
-    PlaybackServiceClient, ReportPlaybackProgressRequest, ReportPlaybackProgressResponse,
-    ResolvePlaybackRequest, ResolvePlaybackResponse, SearchMediaRequest, SearchMediaResponse,
-    ViewServiceClient,
-};
-use suyori_plugin_sdk::SecretString;
+use suyori_contracts::suyori::api::v1::*;
+use suyori_plugin_sdk::{SecretString, build_http_client, build_http_client_with_tls, rustls};
 
-use crate::BridgeError;
+use crate::config::origin;
+use crate::error::Failure;
+use crate::{BridgeError, JellyfinBridgeConfig};
 
-/// Typed ConnectRPC client for the Suyori Public API (`suyori.api.v1.*`).
 #[derive(Clone)]
-pub struct SuyoriPublicClient<T> {
-    transport: T,
+pub(crate) struct Api {
+    transport: HttpClient,
     config: ClientConfig,
-    media: MediaServiceClient<T>,
-    library: LibraryServiceClient<T>,
-    views: ViewServiceClient<T>,
-    playback: PlaybackServiceClient<T>,
 }
 
-impl SuyoriPublicClient<HttpClient> {
-    /// Construct a plaintext HTTP ConnectRPC client targeting `core_api_url`.
-    pub fn connect_plaintext(
-        core_api_url: &str,
-        bearer_token: Option<&SecretString>,
-        timeout: Duration,
-    ) -> Result<Self, BridgeError> {
-        let base_uri = parse_base_uri(core_api_url)?;
-        let config = ClientConfig::new(base_uri)
+fn trusted_client(ca: &SecretString) -> Result<HttpClient, BridgeError> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    for entry in CertificateDer::pem_slice_iter(ca.expose().as_bytes()) {
+        roots
+            .add(entry.map_err(|_| BridgeError::Trust)?)
+            .map_err(|_| BridgeError::Trust)?;
+    }
+    if roots.is_empty() {
+        return Err(BridgeError::Trust);
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| BridgeError::Trust)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(build_http_client_with_tls(Arc::new(tls)))
+}
+
+macro_rules! call {
+    ($service:ident,$method:ident,$request:ident,$response:ident) => {
+        pub(crate) async fn $method(&self, request: $request) -> Result<$response, Failure> {
+            let client = $service::new(self.transport.clone(), self.config.clone());
+            Ok(client
+                .$method(request)
+                .await?
+                .into_view()
+                .to_owned_message())
+        }
+    };
+}
+
+impl Api {
+    pub(crate) fn connect(settings: &JellyfinBridgeConfig) -> Result<Self, BridgeError> {
+        let uri = origin(&settings.core_api_url)?;
+        if !(1..=300).contains(&settings.request_timeout.as_secs()) {
+            return Err(BridgeError::Deadline);
+        }
+        let transport = match &settings.core_ca {
+            Some(ca) if uri.scheme_str() == Some("https") => trusted_client(ca)?,
+            Some(_) => return Err(BridgeError::Trust),
+            None => build_http_client(&uri).map_err(|_| BridgeError::Trust)?,
+        };
+        let config = ClientConfig::new(uri)
             .with_protocol(Protocol::Connect)
-            .with_default_timeout(timeout);
-        let client = Self::new(HttpClient::plaintext(), config);
-        match bearer_token {
-            Some(secret) => client.with_bearer_token(secret.expose()),
-            None => Ok(client),
+            .with_default_timeout(settings.request_timeout);
+        Ok(Self { transport, config })
+    }
+
+    pub(crate) fn authenticated(&self, token: &str) -> Result<Self, Failure> {
+        if token.is_empty() || token.len() > 3072 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Failure::Unauthorized);
         }
-    }
-}
-
-impl SuyoriPublicClient<ServiceTransport<ConnectRpcService<Router>>> {
-    /// Construct an in-memory ConnectRPC client backed directly by a [`Router`].
-    pub fn in_memory(router: Router) -> Result<Self, BridgeError> {
-        let base_uri = parse_base_uri("http://localhost")?;
-        let config = ClientConfig::new(base_uri).with_protocol(Protocol::Connect);
-        let transport = ServiceTransport::new(ConnectRpcService::new(router));
-        Ok(Self::new(transport, config))
-    }
-}
-
-impl<T> SuyoriPublicClient<T>
-where
-    T: ClientTransport + Clone,
-    <T::ResponseBody as suyori_contracts::connectrpc::http_body::Body>::Error:
-        Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    /// Create a [`SuyoriPublicClient`] from an arbitrary ConnectRPC transport and config.
-    pub fn new(transport: T, config: ClientConfig) -> Self {
-        Self {
-            media: MediaServiceClient::new(transport.clone(), config.clone()),
-            library: LibraryServiceClient::new(transport.clone(), config.clone()),
-            views: ViewServiceClient::new(transport.clone(), config.clone()),
-            playback: PlaybackServiceClient::new(transport.clone(), config.clone()),
-            transport,
-            config,
-        }
+        let mut value =
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Failure::Unauthorized)?;
+        value.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, value);
+        Ok(Self {
+            transport: self.transport.clone(),
+            config: self.config.clone().with_default_headers(headers),
+        })
     }
 
-    /// Return a cloned client configured with an `Authorization: Bearer <token>` header.
-    ///
-    /// The header value is marked sensitive and is never echoed in errors or logs.
-    pub fn with_bearer_token(&self, token: &str) -> Result<Self, BridgeError> {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
-            return Err(BridgeError::Config(
-                "bearer token must not be empty".to_owned(),
-            ));
-        }
-        let mut header_value =
-            HeaderValue::from_str(&format!("Bearer {trimmed}")).map_err(|_| {
-                BridgeError::Config("authorization header contains invalid bytes".into())
-            })?;
-        header_value.set_sensitive(true);
-
-        let mut headers: HeaderMap = self.config.default_headers().clone();
-        headers.insert(AUTHORIZATION, header_value);
-        let next_config = self.config.clone().with_default_headers(headers);
-        Ok(Self::new(self.transport.clone(), next_config))
+    pub(crate) async fn healthy(&self) -> bool {
+        AuthServiceClient::new(self.transport.clone(), self.config.clone())
+            .list_auth_providers(ListAuthProvidersRequest::default())
+            .await
+            .is_ok()
     }
 
-    /// Call `suyori.api.v1.MediaService/SearchMedia`.
-    pub async fn search_media(
-        &self,
-        request: SearchMediaRequest,
-    ) -> Result<SearchMediaResponse, ConnectError> {
-        let resp = self.media.search_media(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-
-    /// Call `suyori.api.v1.MediaService/GetMedia`.
-    pub async fn get_media(
-        &self,
-        request: GetMediaRequest,
-    ) -> Result<GetMediaResponse, ConnectError> {
-        let resp = self.media.get_media(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-
-    /// Call `suyori.api.v1.LibraryService/ListLibraryEntries`.
-    pub async fn list_library_entries(
-        &self,
-        request: ListLibraryEntriesRequest,
-    ) -> Result<ListLibraryEntriesResponse, ConnectError> {
-        let resp = self.library.list_library_entries(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-
-    /// Call `suyori.api.v1.ViewService/GetLayout`.
-    pub async fn get_layout(
-        &self,
-        request: GetLayoutRequest,
-    ) -> Result<GetLayoutResponse, ConnectError> {
-        let resp = self.views.get_layout(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-
-    /// Call `suyori.api.v1.PlaybackService/ResolvePlayback`.
-    pub async fn resolve_playback(
-        &self,
-        request: ResolvePlaybackRequest,
-    ) -> Result<ResolvePlaybackResponse, ConnectError> {
-        let resp = self.playback.resolve_playback(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-
-    /// Call `suyori.api.v1.PlaybackService/ReportPlaybackProgress`.
-    pub async fn report_playback_progress(
-        &self,
-        request: ReportPlaybackProgressRequest,
-    ) -> Result<ReportPlaybackProgressResponse, ConnectError> {
-        let resp = self.playback.report_playback_progress(request).await?;
-        Ok(resp.into_view().to_owned_message())
-    }
-}
-
-pub(crate) fn parse_base_uri(raw: &str) -> Result<Uri, BridgeError> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let uri: Uri = trimmed
-        .parse()
-        .map_err(|err| BridgeError::Config(format!("invalid core_api_url `{raw}`: {err}")))?;
-    if uri.scheme().is_none() || uri.authority().is_none() {
-        return Err(BridgeError::Config(
-            "core_api_url must include scheme and host (e.g. http://127.0.0.1:8080)".into(),
-        ));
-    }
-    Ok(uri)
+    call!(
+        ProfileServiceClient,
+        list_profiles,
+        ListProfilesRequest,
+        ListProfilesResponse
+    );
+    call!(AuthServiceClient, logout, LogoutRequest, LogoutResponse);
+    call!(
+        LibraryServiceClient,
+        list_library_entries,
+        ListLibraryEntriesRequest,
+        ListLibraryEntriesResponse
+    );
+    call!(
+        MediaServiceClient,
+        get_media,
+        GetMediaRequest,
+        GetMediaResponse
+    );
+    call!(
+        ViewServiceClient,
+        get_layout,
+        GetLayoutRequest,
+        GetLayoutResponse
+    );
+    call!(
+        PlaybackServiceClient,
+        resolve_playback,
+        ResolvePlaybackRequest,
+        ResolvePlaybackResponse
+    );
+    call!(
+        PlaybackServiceClient,
+        report_playback_progress,
+        ReportPlaybackProgressRequest,
+        ReportPlaybackProgressResponse
+    );
+    call!(
+        PlaybackServiceClient,
+        stop_playback_session,
+        StopPlaybackSessionRequest,
+        StopPlaybackSessionResponse
+    );
+    call!(
+        PlaybackServiceClient,
+        fetch_subtitle,
+        FetchSubtitleRequest,
+        FetchSubtitleResponse
+    );
 }
