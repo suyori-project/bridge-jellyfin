@@ -122,6 +122,11 @@ impl MediaService for Fixture {
         }
         Ok(Response::new(response))
     }
+    unsupported!(
+        get_airing_schedule,
+        GetAiringScheduleRequest,
+        GetAiringScheduleResponse
+    );
     unsupported!(search_media, SearchMediaRequest, SearchMediaResponse);
 }
 
