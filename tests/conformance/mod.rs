@@ -18,6 +18,7 @@ async fn jellyfin_client() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
+    fixture.set_relay_origin(format!("https://{addr}"));
     let service = fixture.router().into_make_service();
     let server = tokio::spawn(async move {
         axum_server::from_tcp_rustls(listener, tls)

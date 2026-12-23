@@ -39,6 +39,7 @@ impl App {
     async fn start() -> Self {
         let api = Fixture::new();
         let core_api_url = serve(api.router()).await;
+        api.set_relay_origin(core_api_url.clone());
         let origin = serve(
             build_router(JellyfinBridgeConfig {
                 core_api_url,
@@ -253,23 +254,49 @@ async fn supports_detail_artwork_and_inventory_without_starting_playback() {
 }
 
 #[tokio::test]
-async fn releases_header_dependent_unsafe_and_oversize_sources() {
+async fn releases_header_dependent_unsafe_and_non_relay_sources() {
     let app = App::start().await;
-    for (fault, status) in [
+    let cases = [
         (Fault::Headers, 412),
         (Fault::BadLocation, 502),
-        (Fault::LongLocation, 412),
-    ] {
+        (Fault::LongLocation, 502),
+        (Fault::DeprecatedRedirect, 502),
+        (Fault::ExternalUrl, 502),
+        (Fault::ForeignOrigin, 502),
+        (Fault::Traversal, 502),
+        (Fault::BadSubtitleUrl, 502),
+    ];
+    for (fault, status) in cases {
         app.api.fail(fault);
         let bad = response(app.get(&format!("/Videos/{ANIME}/stream")), status).await;
         assert!(!bad.headers().contains_key("location"));
         assert!(!bad.text().await.unwrap().contains("upstream detail"));
     }
     let trace = app.api.trace.lock().unwrap();
-    assert_eq!(trace.opens.len(), 3);
-    assert_eq!(trace.stops.len(), 3);
+    assert_eq!(trace.opens.len(), cases.len());
+    assert_eq!(trace.stops.len(), cases.len());
     for (idx, stop) in trace.stops.iter().enumerate() {
         assert_eq!(stop.playback_session_id, format!("session-{}", idx + 1));
         assert_eq!(stop.profile_id, PROFILE);
+    }
+}
+
+#[test]
+fn refuses_insecure_media_relay_url() {
+    for bad in [
+        "http://example.test/media",
+        "https://user@example.test/media",
+        "https://example.test/media?x=1",
+        "https://example.test/media/../other",
+        "https://example.test/media/%2e%2e",
+        "ftp://example.test/media",
+    ] {
+        assert!(
+            build_router(JellyfinBridgeConfig {
+                media_relay_url: Some(bad.into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
     }
 }

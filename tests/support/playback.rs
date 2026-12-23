@@ -24,13 +24,14 @@ impl PlaybackService for Fixture {
         assert!(req.exclude_option_ids.is_empty());
 
         self.check(&ctx, &req.profile_id)?;
-        assert!(req.client.supports_direct_redirect && !req.client.supports_custom_headers);
+        assert!(!req.client.supports_direct_redirect && !req.client.supports_custom_headers);
         let mut trace = self.trace.lock().unwrap();
         trace.opens.push(req);
+        let session_id = format!("session-{}", trace.opens.len());
         let mut stream = MediaStreamDescriptor {
-            session_id: format!("session-{}", trace.opens.len()),
-            stream_url: DIRECT.into(),
-            delivery_mode: DeliveryMode::DELIVERY_MODE_DIRECT_REDIRECT.into(),
+            session_id: session_id.clone(),
+            stream_url: format!("{}/media/streams/ticket-{session_id}", self.relay_origin()),
+            delivery_mode: DeliveryMode::DELIVERY_MODE_DIRECT_STREAM.into(),
             container: "mkv".into(),
             video_codec: "h264".into(),
             audio_codec: "aac".into(),
@@ -38,6 +39,7 @@ impl PlaybackService for Fixture {
             supports_byte_range: true,
             ..Default::default()
         };
+        let mut subtitle_url = self.relay_subtitle_url();
         match self.fault() {
             Fault::Headers => {
                 stream
@@ -45,7 +47,23 @@ impl PlaybackService for Fixture {
                     .insert("X-Private".into(), "sensitive upstream detail".into());
             }
             Fault::BadLocation => stream.stream_url = "file:///restricted".into(),
-            Fault::LongLocation => stream.stream_url.push_str(&"x".repeat(4000)),
+            Fault::LongLocation => stream.stream_url.push_str(&"x".repeat(8200)),
+            Fault::DeprecatedRedirect => {
+                stream.delivery_mode = DeliveryMode::DELIVERY_MODE_DIRECT_REDIRECT.into();
+            }
+            Fault::ExternalUrl => stream.stream_url = UPSTREAM_CDN.into(),
+            Fault::ForeignOrigin => {
+                stream.stream_url = "https://other.example.test/media/streams/ticket-1".into();
+            }
+            Fault::Traversal => {
+                stream.stream_url = format!("{}/media/streams/%2e%2e/secret", self.relay_origin());
+            }
+            Fault::RelativeRelay => {
+                stream.stream_url = format!("/media/streams/ticket-{session_id}");
+            }
+            Fault::BadSubtitleUrl => {
+                subtitle_url = "https://images.example.test/fr.srt".into();
+            }
             _ => (),
         }
         Ok(Response::new(ResolvePlaybackResponse {
@@ -67,7 +85,7 @@ impl PlaybackService for Fixture {
                     language: "fr".into(),
                     label: "French".into(),
                     format: "srt".into(),
-                    url: Some("https://images.example.test/fr.srt".into()),
+                    url: Some(subtitle_url),
                     ..Default::default()
                 },
             ],
@@ -94,6 +112,10 @@ impl PlaybackService for Fixture {
     ) -> ServiceResult<impl Encodable<StopPlaybackSessionResponse> + Send + use<'a>> {
         let req = request.to_owned_message();
         self.check(&ctx, &req.profile_id)?;
+        self.revoked_sessions
+            .lock()
+            .unwrap()
+            .insert(req.playback_session_id.clone());
         self.trace.lock().unwrap().stops.push(req);
         Ok(Response::new(StopPlaybackSessionResponse {
             released: true,

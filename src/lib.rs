@@ -1,7 +1,7 @@
 //! A stateless Jellyfin compatibility bridge for the Suyori Public API.
 //!
-//! Only the authenticated caller's profile is exposed. Video bytes travel
-//! directly between the player and the URL authorized by Core.
+//! Only the authenticated caller's profile is exposed. Playback streams are
+//! redirected exclusively to Suyori's authorized `/media/` relay.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -15,6 +15,7 @@ mod error;
 mod handlers;
 mod ids;
 mod playback;
+mod relay;
 mod tickets;
 
 use std::sync::Arc;
@@ -23,10 +24,12 @@ use axum::Router;
 pub use config::{BridgeError, JellyfinBridgeConfig};
 
 use client::Api;
+use relay::RelayPolicy;
 use tickets::Tickets;
 
 struct Bridge {
     api: Api,
+    relay: RelayPolicy,
     public_url: String,
     server_name: String,
     server_id: String,
@@ -38,6 +41,7 @@ type Shared = Arc<Bridge>;
 /// Build an HTTP router bound exclusively to the configured Public API origin.
 pub fn build_router(config: JellyfinBridgeConfig) -> Result<Router, BridgeError> {
     let public_url = config::origin(&config.public_base_url)?.to_string();
+    let relay = RelayPolicy::from_config(&config.core_api_url, config.media_relay_url.as_deref())?;
     let api = Api::connect(&config)?;
     let server_id = config
         .server_id
@@ -51,6 +55,7 @@ pub fn build_router(config: JellyfinBridgeConfig) -> Result<Router, BridgeError>
     )?;
     Ok(handlers::routes(Arc::new(Bridge {
         api,
+        relay,
         public_url: public_url.trim_end_matches('/').to_owned(),
         server_name: config.server_name,
         server_id,

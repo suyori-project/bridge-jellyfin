@@ -54,12 +54,21 @@ def certificates(folder):
         "1",
         "-addext",
         "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext",
+        "subjectKeyIdentifier=hash",
         "-out",
         "ca.crt",
     )
     keypair("server", "-out", "server.csr")
     (folder / "extensions").write_text(
-        "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        "subjectAltName=IP:127.0.0.1\n"
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
     )
     openssl(
         "x509",
@@ -185,8 +194,11 @@ def probe(folder, core):
             *ISOLATION,
             "-v",
             f"{folder}/session:/run/test-session:ro",
+            "-v",
+            f"{folder}/ca.crt:/run/ca.crt:ro",
             (folder / "client").read_text().strip(),
             origin,
+            "/run/ca.crt",
         ]
         client = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True

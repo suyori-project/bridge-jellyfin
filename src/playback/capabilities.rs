@@ -37,7 +37,7 @@ pub(crate) fn capabilities() -> ClientCapabilities {
         max_bit_depth: 10,
         supports_embedded_fonts: true,
         supports_chapters: true,
-        supports_direct_redirect: true,
+        supports_direct_redirect: false,
         supports_custom_headers: false,
         ..Default::default()
     }

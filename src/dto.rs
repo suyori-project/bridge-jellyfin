@@ -122,7 +122,9 @@ pub(crate) fn item(ctx: &Context, title: &Title, part: Part<'_>) -> Result<Value
             let group = season_number(episode);
             let season = ids::season(parent, group);
             let reference = &episode.episode_ref;
-            dto["IndexNumber"] = json!(reference.episode_number);
+            if let Some(num) = reference.episode_number {
+                dto["IndexNumber"] = json!(num);
+            }
             dto["ParentIndexNumber"] = json!(group);
             dto["SeasonId"] = json!(season.simple().to_string());
             dto["SeasonName"] = json!(season_name(group));
@@ -134,7 +136,10 @@ pub(crate) fn item(ctx: &Context, title: &Title, part: Part<'_>) -> Result<Value
             duration = episode.runtime_seconds.or(duration);
             let name = pick(&episode.titles)
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("Episode {}", reference.episode_number));
+                .unwrap_or_else(|| match reference.episode_number {
+                    Some(num) => format!("Episode {num}"),
+                    None => "Episode".to_owned(),
+                });
             (title.episode_id(episode), season, "Episode", name)
         }
     };

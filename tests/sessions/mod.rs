@@ -13,18 +13,34 @@ async fn direct_stream_reuses_session_and_binds_subtitles_and_progress_to_item()
             .json(&json!({"MediaSourceId":option,"IsPlayback":true})),
     )
     .await;
-    assert!(!info.to_string().contains(DIRECT));
+    assert!(!info.to_string().contains(UPSTREAM_CDN));
     assert!(!info.to_string().contains(&app.api.credential));
     let source = &info["MediaSources"][0];
     let path = source["DirectStreamUrl"].as_str().unwrap();
     let play = &info["PlaySessionId"];
     assert_eq!(source["Protocol"], "Http");
     assert_eq!(source["SupportsTranscoding"], false);
+    let expected_relay = format!("{}/media/streams/ticket-session-1", app.api.relay_origin());
     for _ in 0..2 {
         let stream = response(app.get(path), 307).await;
-        assert_eq!(stream.headers()["location"], DIRECT);
+        let loc = stream.headers()["location"].to_str().unwrap();
+        assert_eq!(loc, expected_relay);
         assert!(stream.bytes().await.unwrap().is_empty());
     }
+    // Follow the relay URL with a real byte-range request.
+    let ranged = app
+        .client
+        .get(&expected_relay)
+        .header("range", "bytes=0-15")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), 206);
+    assert_eq!(
+        ranged.headers()["content-range"],
+        format!("bytes 0-15/{}", RELAY_PAYLOAD.len())
+    );
+    assert_eq!(ranged.bytes().await.unwrap().as_ref(), &RELAY_PAYLOAD[..16]);
     let sibling = data(app.login(SIBLING)).await;
     response(
         app.raw(path)
@@ -45,10 +61,7 @@ async fn direct_stream_reuses_session_and_binds_subtitles_and_progress_to_item()
     response(app.get(&track.replace("/2/", "/77/")), 404).await;
     let french = &source["MediaStreams"][3];
     let direct = response(app.get(french["DeliveryUrl"].as_str().unwrap()), 307).await;
-    assert_eq!(
-        direct.headers()["location"],
-        "https://images.example.test/fr.srt"
-    );
+    assert_eq!(direct.headers()["location"], app.api.relay_subtitle_url());
 
     let mut event = json!({"PlaySessionId":play,"ItemId":ANIME,"PositionTicks":12_500_000,
         "MediaSourceId":source["Id"], "IsPaused":true});
@@ -130,4 +143,31 @@ async fn naked_stream_has_a_stop_reference_and_mismatched_sessions_fail() {
     assert_eq!(trace.opens.len(), 2);
     assert_eq!(trace.stops.len(), 2);
     assert!(trace.reports.is_empty());
+}
+
+#[tokio::test]
+async fn root_relative_relay_url_resolves_and_stop_revokes_relay_ticket() {
+    let app = App::start().await;
+    app.api.fail(Fault::RelativeRelay);
+    let stream = response(app.get(&format!("/Videos/{ANIME}/stream.mkv")), 307).await;
+    let location = stream.headers()["location"].to_str().unwrap().to_owned();
+    assert_eq!(
+        location,
+        format!("{}/media/streams/ticket-session-1", app.api.relay_origin())
+    );
+    let play = stream.headers()["x-suyori-play-session-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let full = app.client.get(&location).send().await.unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.bytes().await.unwrap().as_ref(), RELAY_PAYLOAD);
+    response(
+        app.post("/Sessions/Playing/Stopped")
+            .json(&json!({"ItemId":ANIME,"PlaySessionId":play,"Failed":true})),
+        204,
+    )
+    .await;
+    let revoked = app.client.get(&location).send().await.unwrap();
+    assert_eq!(revoked.status(), 410);
 }

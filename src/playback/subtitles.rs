@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use suyori_contracts::suyori::{api::v1::FetchSubtitleRequest, plugin::v1::SubtitleTrack};
 use uuid::Uuid;
 
-use super::{redirect, safe_location, source};
+use super::{relay_redirect, source};
 use crate::auth::Caller;
 use crate::error::{Failure, Result};
+use crate::relay::RelayPolicy;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Track(usize, String, String, String, Option<String>);
@@ -37,30 +38,37 @@ pub(super) fn supported(tracks: &[SubtitleTrack]) -> Vec<&SubtitleTrack> {
         .collect()
 }
 
-pub(super) fn references(tracks: &[&SubtitleTrack], offset: usize) -> Result<Vec<Track>> {
+pub(super) fn references(
+    relay: &RelayPolicy,
+    tracks: &[&SubtitleTrack],
+    offset: usize,
+) -> Result<Vec<Track>> {
     tracks
         .iter()
         .enumerate()
         .map(|(n, track)| {
-            if let Some(url) = &track.url {
-                safe_location(url)?;
-            } else if track.track_id.is_empty() || track.source_plugin_id.is_empty() {
-                return Err(Failure::Upstream);
-            }
+            let url = if let Some(raw) = &track.url {
+                Some(relay.authorize_url(raw)?)
+            } else {
+                if track.track_id.is_empty() || track.source_plugin_id.is_empty() {
+                    return Err(Failure::Upstream);
+                }
+                None
+            };
             Ok(Track(
                 offset + n,
-                if track.url.is_some() {
+                if url.is_some() {
                     String::new()
                 } else {
                     track.source_plugin_id.clone()
                 },
-                if track.url.is_some() {
+                if url.is_some() {
                     String::new()
                 } else {
                     track.track_id.clone()
                 },
                 format(&track.format)?.to_owned(),
-                track.url.clone(),
+                url,
             ))
         })
         .collect()
@@ -112,7 +120,7 @@ pub(crate) async fn subtitle(Extension(ctx): Extension<Caller>) -> Result<Respon
         return Err(Failure::Unsupported);
     }
     if let Some(url) = url {
-        return redirect(&url);
+        return relay_redirect(&ctx, &url);
     }
     let content = ctx
         .api
