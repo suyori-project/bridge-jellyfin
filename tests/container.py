@@ -185,8 +185,11 @@ def probe(folder, core):
             *ISOLATION,
             "-v",
             f"{folder}/session:/run/test-session:ro",
+            "-v",
+            f"{folder}/ca.crt:/run/ca.crt:ro",
             (folder / "client").read_text().strip(),
             origin,
+            "/run/ca.crt",
         ]
         client = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True

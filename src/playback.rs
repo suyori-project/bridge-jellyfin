@@ -91,6 +91,14 @@ pub(crate) fn redirect(url: &str) -> Result<Response> {
     Ok(response)
 }
 
+pub(crate) fn relay_redirect(ctx: &Context, url: &str) -> Result<Response> {
+    let mut response = StatusCode::TEMPORARY_REDIRECT.into_response();
+    response
+        .headers_mut()
+        .insert(LOCATION, ctx.bridge.relay.location_header(url)?);
+    Ok(response)
+}
+
 async fn release(ctx: &Context, session: &str) -> Result<()> {
     let response = ctx
         .api
@@ -119,10 +127,7 @@ fn describe(
     stream: &MediaStreamDescriptor,
     resolved: &ResolvePlaybackResponse,
 ) -> Result<Opened> {
-    if !stream.required_headers.is_empty() {
-        return Err(Failure::Unsupported);
-    }
-    safe_location(&stream.stream_url)?;
+    let stream_url = ctx.bridge.relay.authorize_stream(stream)?;
     let profile = ctx.user.id;
     let expiry = stream.expires_at.as_option().map(|t| t.seconds);
     let play = ctx
@@ -145,10 +150,10 @@ fn describe(
         streams.push(json!({"Type":"Audio","Codec":stream.audio_codec,"Index":streams.len(),"IsExternal":false}));
     }
     let available = subtitles::supported(&resolved.subtitles);
-    let tracks = subtitles::references(&available, streams.len())?;
+    let tracks = subtitles::references(&ctx.bridge.relay, &available, streams.len())?;
     let source = Source {
         session: session.session.clone(),
-        url: stream.stream_url.clone(),
+        url: stream_url,
         tracks,
     };
     let id = ctx
@@ -303,7 +308,7 @@ pub(crate) async fn stream(Extension(ctx): Extension<Caller>, method: Method) ->
         {
             return Err(Failure::Forbidden);
         }
-        return redirect(&descriptor.url);
+        return relay_redirect(&ctx, &descriptor.url);
     }
     if ctx.param("playsessionid").is_some() {
         return Err(Failure::BadRequest);
@@ -322,7 +327,7 @@ pub(crate) async fn stream(Extension(ctx): Extension<Caller>, method: Method) ->
         return Ok(response);
     }
     let opened = open(&ctx, item, requested).await?;
-    let mut response = redirect(&opened.url)?;
+    let mut response = relay_redirect(&ctx, &opened.url)?;
     let mut play = HeaderValue::from_str(&opened.play).map_err(|_| Failure::Upstream)?;
     play.set_sensitive(true);
     response

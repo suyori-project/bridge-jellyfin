@@ -79,7 +79,7 @@ fn episodes() -> Vec<EpisodeMetadata> {
                 canonical_media_id: SERIES.into(),
                 canonical_episode_id: id.into(),
                 season_number: Some(number),
-                episode_number: 1,
+                episode_number: Some(1),
                 ..Default::default()
             }),
             titles: translated(title),

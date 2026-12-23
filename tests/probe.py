@@ -12,7 +12,7 @@ from jellyfin_apiclient_python import JellyfinClient
 logging.disable(logging.CRITICAL)
 
 
-def probe(origin):
+def probe(origin, core_ca=None):
     client = JellyfinClient()
     client.config.app("Bridge test", "1.0", "test", "local-device")
     client.config.data["auth.ssl"] = False
@@ -72,14 +72,30 @@ def probe(origin):
     api.session_playing(event)
     print("restart", flush=True)
     assert input() == "continue"
+    relay_location = None
     for url, authenticated in [
         (api.video_url(item_id, media_source_id=source["Id"]), False),
         (source["DirectStreamUrl"], True),
         (source["Path"], True),
     ]:
         stream = fetch(url, 307, authenticated=authenticated)
-        assert stream.headers["Location"].startswith("https://video.example.test/")
+        location = stream.headers["Location"]
+        parsed = urlsplit(location)
+        assert parsed.path.startswith("/media/streams/")
+        assert "video.example.test" not in location
         assert not stream.content
+        relay_location = location
+    # Verify real byte-range seeking against the authorized /media/ relay.
+    verify_ca = core_ca if core_ca else False
+    ranged = http.get(
+        relay_location,
+        headers={"Range": "bytes=0-15"},
+        timeout=10,
+        verify=verify_ca,
+    )
+    assert ranged.status_code == 206
+    assert ranged.headers["Content-Range"].startswith("bytes 0-15/")
+    assert ranged.content == b"0123456789abcdef"
     track = source["MediaStreams"][2]
     sidecar = api.subtitle_url(item_id, source["Id"], track["Index"], track["Codec"])
     assert b"Hello" in fetch(sidecar, 200).content
@@ -87,13 +103,16 @@ def probe(origin):
     api.session_progress(event)
     event.update(PositionTicks=200_000_000, IsPaused=False)
     api.session_stop(event)
+    # Ticket must be revoked immediately after stop.
+    revoked = http.get(relay_location, timeout=10, verify=verify_ca)
+    assert revoked.status_code == 410
     fetch("/Sessions/Logout", 204, authenticated=True, method="POST")
     fetch("/Users/Me", 401, authenticated=True)
 
 
 if __name__ == "__main__":
     try:
-        probe(sys.argv[1])
+        probe(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     except Exception as error:  # noqa: BLE001 -- suppress credential-bearing client exceptions
         # Neither client exceptions nor request URLs are safe to log.
         tb = error.__traceback__

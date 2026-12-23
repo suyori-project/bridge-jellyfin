@@ -14,6 +14,9 @@ pub enum BridgeError {
     /// Expected a valid HTTPS origin, or a loopback IP for local HTTP.
     #[error("expected an HTTPS origin or loopback HTTP origin")]
     Endpoint,
+    /// Invalid authorized `/media/` relay base URL.
+    #[error("expected an HTTPS or loopback HTTP /media/ relay URL")]
+    RelayUrl,
     /// The TLS CA bundle could not be installed.
     #[error("invalid Core TLS trust configuration")]
     Trust,
@@ -39,6 +42,8 @@ pub enum BridgeError {
 pub struct JellyfinBridgeConfig {
     /// Core Public ConnectRPC API origin.
     pub core_api_url: String,
+    /// Optional authorized `/media/` relay base URL (defaults to `{core_api_url}/media/`).
+    pub media_relay_url: Option<String>,
     /// URL published in server discovery.
     pub public_base_url: String,
     /// Optional stable server ID. The default derives from the public origin.
@@ -57,6 +62,7 @@ impl Default for JellyfinBridgeConfig {
     fn default() -> Self {
         Self {
             core_api_url: "http://127.0.0.1:8080".to_owned(),
+            media_relay_url: None,
             public_base_url: "http://127.0.0.1:8081".to_owned(),
             server_id: None,
             server_name: "Suyori".to_owned(),
@@ -74,6 +80,7 @@ impl JellyfinBridgeConfig {
         if let Some(url) = setting("SUYORI_CORE_API_URL")? {
             config.core_api_url = url;
         }
+        config.media_relay_url = setting("SUYORI_MEDIA_RELAY_URL")?;
         if let Some(url) = setting("SUYORI_BRIDGE_PUBLIC_URL")? {
             config.public_base_url = url;
         }

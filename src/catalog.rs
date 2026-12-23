@@ -269,9 +269,12 @@ pub(crate) async fn lookup(ctx: &Context, item: Uuid, files: bool) -> Result<Tit
     }
     if title.series() {
         title.episodes = result.episodes;
-        title
-            .episodes
-            .sort_by_key(|ep| (season_number(ep), ep.episode_ref.episode_number));
+        title.episodes.sort_by_key(|ep| {
+            (
+                season_number(ep),
+                ep.episode_ref.episode_number.unwrap_or(u32::MAX),
+            )
+        });
     }
     title.inventory = result.file_inventory.into_option();
     title.part(item)?;
